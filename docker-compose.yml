@@ -1,0 +1,73 @@
+services:
+  db:
+    # pgvector/pgvector:pg16 is upstream postgres:16 with the pgvector
+    # extension preinstalled — same PostgreSQL, no new database engine.
+    image: pgvector/pgvector:pg16
+    container_name: recon_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: recon_user
+      POSTGRES_PASSWORD: recon_pass
+      POSTGRES_DB: recon_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U recon_user -d recon_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Local LLM runtime. No cloud dependency: the backend talks to this over
+  # the docker network only. Pull a model once with:
+  #   docker compose exec ollama ollama pull llama3
+  ollama:
+    image: ollama/ollama:latest
+    container_name: recon_ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+
+  backend:
+    build:
+      context: ./backend
+    container_name: recon_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://recon_user:recon_pass@db:5432/recon_db
+      STORAGE_DIR: /app/storage
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: llama3
+      EMBEDDING_MODEL_NAME: all-MiniLM-L6-v2
+      EMBEDDING_DIM: "384"
+      AI_PIPELINE_ENABLED: "true"
+    volumes:
+      - backend_storage:/app/storage
+      # Cache downloaded Sentence Transformers weights across restarts.
+      - st_cache:/root/.cache
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: recon_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  db_data:
+  backend_storage:
+  ollama_data:
+  st_cache:
